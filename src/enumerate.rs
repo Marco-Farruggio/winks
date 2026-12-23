@@ -40,6 +40,8 @@ impl DeviceSearch {
                 Some(&class),
                 PCWSTR::null(),
                 HWND::default(),
+                // device interface: only return device interfaces, as the interface path is what `CreateFile` requires.
+                // present:          excludes device windows has seen before but aren't loaded/present
                 DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
             )?
         }; 
@@ -72,16 +74,16 @@ impl Iterator for InterfaceIter<'_> {
         }
         match self.fetch() {
             Ok(Some(path)) => { self.index += 1; Some(Ok(path)) }
-            Ok(None)       => { self.done = true; None }          // clean end of the list
-            Err(e)         => { self.done = true; Some(Err(e)) }  // real failure, so stop
+            Ok(None)                            => { self.done = true; None }         // Clean end of the list
+            Err(e)                       => { self.done = true; Some(Err(e)) } // Actual error, stop
         }
     }
 }
 
 impl InterfaceIter<'_> {
     /// Ok(Some(path)) -> the next valid path was found
-    /// Ok(None) -> gracefully reached the end, no more interfaces
-    /// Err(E) -> a real error occured
+    /// Ok(None)       -> gracefully reached the end, no more interfaces
+    /// Err(E)         -> a real error occured
     fn fetch(&self) -> WinResult<Option<DeviceInterfacePath>> {
         unsafe {
             let mut data: SP_DEVICE_INTERFACE_DATA = zeroed();
@@ -101,6 +103,7 @@ impl InterfaceIter<'_> {
                 };
             }
 
+            // first call: expected to 'fail', queries how many bytes
             let mut required = 0u32;
             let _ = SetupDiGetDeviceInterfaceDetailW(
                 self.search.set,
@@ -114,6 +117,7 @@ impl InterfaceIter<'_> {
                 return Err(windows::core::Error::from_win32());
             }
 
+            // second call: the real call
             let mut buf = vec![0u32; (required as usize + 3) / 4];
             let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
             (*detail).cbSize = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;

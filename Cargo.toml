@@ -1,6 +1,6 @@
 [package]
 name = "winks"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "A crate for Windows Kernel Streaming (audio) in Rust"
 license = "Apache-2.0"
@@ -12,6 +12,8 @@ categories = ["multimedia::audio", "os::windows-apis"]
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_Media_Audio",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Storage_FileSystem",
     "Win32_Security",

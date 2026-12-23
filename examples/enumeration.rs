@@ -6,10 +6,8 @@ use windows::{
             KSCATEGORY_RENDER,
             KSCATEGORY_CAPTURE,
             KSCATEGORY_CLOCK,
-            KSCATEGORY_DATACOMPRESSOR,
             KSCATEGORY_BRIDGE,
-            KSPROPSETID_Pin,
-            KSPROPERTY_PIN_CTYPES,
+           
             KSPROPERTY_PIN_CINSTANCES,
             KSPROPERTY_PIN_COMMUNICATION,
             KSPROPERTY_PIN_DATAFLOW,
@@ -26,62 +24,60 @@ use windows::{
             KSPIN_DATAFLOW,
             KSPIN_COMMUNICATION,
             KSPIN_CINSTANCES,
+
+            SPEAKER_FRONT_LEFT,
+            SPEAKER_FRONT_RIGHT,
         },
-        Foundation::{CloseHandle, HANDLE},
+        Foundation::{GENERIC_WRITE, STATUS_DEVICE_BUSY}, // For rendering data (see `try_open_render_pin` below)
     },
 };
 
 use winks::{
+    types::{WinResult, WaveFilterInstance},
+    wavefmt::WaveFormatExtensible,
     enumerate::DeviceSearch,
-    props::{get_pin_property, get_filter_property},
-    types::WinResult,
 };
 
-fn query_pins(h: HANDLE) -> WinResult<()> {
-    let n = pin_count(h)?;
+fn query_pins(filter: &WaveFilterInstance) -> WinResult<()> {
+    let n = filter.npins()?;
     println!("  pin factories: {n}");
 
     for pin_id in 0..n {
-        let dataflow:         KSPIN_DATAFLOW      = get_pin_property(h, pin_id, KSPROPERTY_PIN_DATAFLOW          .0 as u32)?;
-        let comm:             KSPIN_COMMUNICATION = get_pin_property(h, pin_id, KSPROPERTY_PIN_COMMUNICATION     .0 as u32)?;
-        let instances:        KSPIN_CINSTANCES    = get_pin_property(h, pin_id, KSPROPERTY_PIN_CINSTANCES        .0 as u32)?;
-        let global_instances: KSPIN_CINSTANCES    = get_pin_property(h, pin_id, KSPROPERTY_PIN_GLOBALCINSTANCES  .0 as u32)?;
-        let necessary: u32                        = get_pin_property(h, pin_id, KSPROPERTY_PIN_NECESSARYINSTANCES.0 as u32)?;
-        let category: GUID                        = get_pin_property(h, pin_id, KSPROPERTY_PIN_CATEGORY          .0 as u32)?;
+        let dataflow:         KSPIN_DATAFLOW      = filter.get_pin_factory_property(pin_id, KSPROPERTY_PIN_DATAFLOW          )?;
+        let comm:             KSPIN_COMMUNICATION = filter.get_pin_factory_property(pin_id, KSPROPERTY_PIN_COMMUNICATION     )?;
+        let instances:        KSPIN_CINSTANCES    = filter.get_pin_factory_property(pin_id, KSPROPERTY_PIN_CINSTANCES        )?;
+        let global_instances: KSPIN_CINSTANCES    = filter.get_pin_factory_property(pin_id, KSPROPERTY_PIN_GLOBALCINSTANCES  )?;
+        let necessary: u32                        = filter.get_pin_factory_property(pin_id, KSPROPERTY_PIN_NECESSARYINSTANCES)?;
+        let category: GUID                        = filter.get_pin_factory_property(pin_id, KSPROPERTY_PIN_CATEGORY          )?;
 
-        let df = match dataflow.0 {
-            x if x == KSPIN_DATAFLOW_IN .0 => "IN",
-            x if x == KSPIN_DATAFLOW_OUT.0 => "OUT",
+        let audio_dir = match dataflow {
+            KSPIN_DATAFLOW_IN  => "IN",
+            KSPIN_DATAFLOW_OUT => "OUT",
             _ => "<Invalid>",
         };
-        let cm = match comm.0 {
-            x if x == KSPIN_COMMUNICATION_NONE  .0 => "NONE",
-            x if x == KSPIN_COMMUNICATION_SINK  .0 => "SINK",
-            x if x == KSPIN_COMMUNICATION_SOURCE.0 => "SOURCE",
-            x if x == KSPIN_COMMUNICATION_BOTH  .0 => "BOTH",
-            x if x == KSPIN_COMMUNICATION_BRIDGE.0 => "BRIDGE",
+        let comm_dir: &str = match comm {
+            KSPIN_COMMUNICATION_NONE   => "NONE",
+            KSPIN_COMMUNICATION_SINK   => "SINK",
+            KSPIN_COMMUNICATION_SOURCE => "SOURCE",
+            KSPIN_COMMUNICATION_BOTH   => "BOTH",
+            KSPIN_COMMUNICATION_BRIDGE => "BRIDGE",
             _ => "<Invalid>",
         };
-        let cat = match category {
-            g if g == KSCATEGORY_RENDER         => "RENDER",
-            g if g == KSCATEGORY_CAPTURE        => "CAPTURE",
-            g if g == KSCATEGORY_AUDIO          => "AUDIO",
-            g if g == KSCATEGORY_BRIDGE         => "BRIDGE",
-            g if g == KSCATEGORY_DATACOMPRESSOR => "DATA COMPRESSOR",
-            g if g == KSCATEGORY_CLOCK          => "Clock",
+        let category = match category {
+            KSCATEGORY_RENDER         => "RENDER",
+            KSCATEGORY_CAPTURE        => "CAPTURE",
+            KSCATEGORY_AUDIO          => "AUDIO",
+            KSCATEGORY_BRIDGE         => "BRIDGE",
+            KSCATEGORY_CLOCK          => "CLOCK",
             _ => "<Other>",
         };
 
-        println!("    pin {pin_id}: dataflow={df} comm={cm} category={cat}");
-        println!("                instances: current={} possible={}",        instances.CurrentCount,        instances.PossibleCount);
+        println!("    pin {pin_id}: dataflow={audio_dir} comm={comm_dir} category={category}");
+        println!("                instances: current={} possible={}", instances.CurrentCount, instances.PossibleCount);
         println!("      global    instances: current={} possible={}", global_instances.CurrentCount, global_instances.PossibleCount);
         println!("      necessary instances: {necessary}");
     }
     Ok(())
-}
-
-fn pin_count(h: HANDLE) -> WinResult<u32> {
-    get_filter_property(h, KSPROPSETID_Pin, KSPROPERTY_PIN_CTYPES.0 as u32)
 }
 
 fn main() -> WinResult<()> {
@@ -90,16 +86,60 @@ fn main() -> WinResult<()> {
     for (index, path) in search.interfaces().filter_map(Result::ok).enumerate() {
         println!("filter {index}: [{:?}] {:?}", path.bus(), path.name());
 
-        let handle = match path.try_open() {
-            Ok(h) => h,
+        let wave_filter_instance = match WaveFilterInstance::open(&path) {
+            Ok(wfi) => wfi,
             Err(e) => { println!("{e}"); break }
         };
 
-        if let Err(e) = query_pins(handle) {
+        if let Err(e) = query_pins(&wave_filter_instance) {
             println!("Error querying pins: {e}");
         }
-        let _ = unsafe { CloseHandle(handle) };
+        if let Err(e) = try_open_render_pin(&wave_filter_instance) {
+            println!("Error opening pin: {e}");
+        }
     }
 
+    Ok(())
+}
+
+fn find_render_pin(filter: &WaveFilterInstance) -> WinResult<Option<u32>> {
+    for pin_id in 0..filter.npins()? {
+        let dataflow: KSPIN_DATAFLOW = filter.get_pin_factory_property(pin_id, KSPROPERTY_PIN_DATAFLOW)?;
+        if dataflow == KSPIN_DATAFLOW_IN { // data flows into the pin
+            return Ok(Some(pin_id))
+        }
+    }
+    Ok(None)
+}
+
+fn try_open_render_pin(filter: &WaveFilterInstance) -> WinResult<()> {
+    let Some(pin_id) = find_render_pin(filter)? else {
+        println!("  no render pin");
+        return Ok(());
+    };
+    println!("  render pin: {pin_id}");
+
+    // 48 kHz stereo 16-bit PCM (FL&FR)
+    let format = WaveFormatExtensible::pcm(
+        48_000,
+        2,
+        16,
+        16,
+        SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT
+    );
+
+    // for rendering (output), data flows into the pin, so we're writing data: GENERIC_WRITE
+    match filter.open_pin(pin_id, GENERIC_WRITE, &format) {
+        Ok(_pin) => {
+            println!("  opened pin {pin_id} OK");
+            // pin dropped here -> closed automatically
+        }
+        Err(status) if status == STATUS_DEVICE_BUSY => {
+            println!("  pin {pin_id}: STATUS_DEVICE_BUSY: Probably hogged by audiodg.exe (WASAPI engine)");
+        }
+        Err(status) => {
+            println!("  pin {pin_id}: open failed: {status:?}");
+        }
+    }
     Ok(())
 }
