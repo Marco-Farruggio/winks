@@ -1,5 +1,5 @@
 use windows::{
-    core::{GUID, PCWSTR},
+    core::{GUID, PCWSTR, Error, HRESULT},
     Win32::{
         Storage::FileSystem::{
             CreateFileW,
@@ -11,6 +11,9 @@ use windows::{
         Media::KernelStreaming::{
             KSPROPERTY_PIN,
             KSPROPERTY_PIN_CTYPES,
+            KSPROPERTY_PIN_NAME,
+            KSPROPERTY_PIN_PROPOSEDATAFORMAT,
+            KSPROPERTY_PIN_DATAINTERSECTION,
             KSPROPSETID_Pin,
             KSIDENTIFIER,
             KSIDENTIFIER_0,
@@ -23,22 +26,46 @@ use windows::{
             KSPIN_CONNECT,
             KSPRIORITY,
             KSPRIORITY_NORMAL,
-            // set                     narrower
-            KSINTERFACESETID_Standard, KSINTERFACE_STANDARD_STREAMING,
+            KSDATAFORMAT,
+            KSDATAFORMAT_0,
+            KSMULTIPLE_ITEM,
+            KSINTERFACE_STANDARD,
+            // set                      narrower
+            KSINTERFACESETID_Standard,
             KSMEDIUMSETID_Standard,    KSMEDIUM_TYPE_ANYINSTANCE,
 
-            // Only used for a heuristical (almost guarenteed) guess at the driver Wave* family type (see `PinInstance::likely_driver_type`)
+            // Only used for a heuristical guess at the driver Wave family type
             KSPROPSETID_RtAudio,
             KSPROPSETID_Connection,
-            KSPROPERTY_RTAUDIO_BUFFER,
+            KSPROPERTY_RTAUDIO_HWLATENCY,
             KSPROPERTY_CONNECTION_ALLOCATORFRAMING,
             KSRTAUDIO_HWLATENCY,
             KSALLOCATOR_FRAMING,
+            
         },
-        Foundation::{HANDLE, CloseHandle, GENERIC_ACCESS_RIGHTS, GENERIC_READ, GENERIC_WRITE, NTSTATUS},
+        Foundation::{
+            HANDLE,
+            CloseHandle,
+            GENERIC_ACCESS_RIGHTS,
+            GENERIC_READ,
+            GENERIC_WRITE,
+            NTSTATUS,
+            ERROR_INSUFFICIENT_BUFFER,
+            ERROR_SET_NOT_FOUND,
+            ERROR_MORE_DATA,
+            ERROR_NOT_FOUND,
+            ERROR_NO_MATCH,
+            ERROR_INVALID_DATA,
+            STATUS_SUCCESS,
+            STATUS_UNSUCCESSFUL,
+        },
         System::IO::DeviceIoControl,
     },
 };
+
+const KSDATAFORMAT_TYPE_WILDCARD:      GUID = GUID::zeroed();
+const KSDATAFORMAT_SUBTYPE_WILDCARD:   GUID = GUID::zeroed();
+const KSDATAFORMAT_SPECIFIER_WILDCARD: GUID = GUID::zeroed();
 
 pub type WinResult<T> = windows::core::Result<T>;
 
@@ -47,15 +74,16 @@ use std::{
     mem::MaybeUninit,
 };
 
-use crate::wavefmt::{WaveFormatExtensible, KsDataFormatBlob};
+use crate::wavefmt::{WaveFormat, KsDataFormatBlob, as_bytes};
 use crate::driver::PortClass;
 
 pub struct DeviceInterfacePath {
-    path: String, // technically lossy, but Device Interface paths *should* be plain ASCII
+    path: String, // technically lossy, but deviceinterface paths *should* be plain ASCII
 }
 
 impl DeviceInterfacePath {
-    pub fn from_utf16_lossy(data_pointer: *const u16, length: usize) -> Self {
+    /// SAFETY: both the pointer and length must be correct
+    pub unsafe fn from_utf16_lossy(data_pointer: *const u16, length: usize) -> Self {
         Self {
             path: String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(data_pointer, length) } )
         }
@@ -133,9 +161,6 @@ impl WaveFilterInstance {
                 None, // synchronous IO, not asynchronous ('overlapped')
             )?;
 
-            // Contract: a successful KS GET returns exactly size_of::<T>() bytes
-            // [NOTE]: This is only true for fixed size properties. Variable sized
-            // ones aren't currently supported.
             if nbytes_written_by_driver as usize != size_of::<T>() {
                 return Err(windows::core::Error::from(
                     windows::Win32::Foundation::ERROR_INVALID_DATA,
@@ -153,23 +178,12 @@ impl WaveFilterInstance {
     /// property_id: (bindgen of the C enum) narrows down the property within `KSPROPSETID_Pin`
     /// 
     /// returns:
-    /// Should be successful, but if not there's a `windows::core::Result` wrapper.
-    /// Any driver errors in writing bytes are reported as `ERROR_INVALID_DATA`
+    /// Should be successful, but if not there's a `windows::core::Result` wrapper, and also,
+    /// any driver errors in writing bytes are reported as `ERROR_INVALID_DATA`
     pub fn get_pin_factory_property<T>(&self, pin_id: u32, property_id: KSPROPERTY_PIN) -> WinResult<T> {
+        // Set is hardcoded here, `KSPROPSETID_Pin` means specifically the pin factory already.
         // KSP_PIN = KSPROPERTY + PinId
-        let request = KSP_PIN {
-            Property: KSIDENTIFIER {
-                Anonymous: KSIDENTIFIER_0 {
-                    Anonymous: KSIDENTIFIER_0_0 {
-                        Set: KSPROPSETID_Pin, // Set is hardcoded here, `KSPROPSETID_Pin` means specifically the pin factory already.
-                        Id: property_id.0 as u32,
-                        Flags: KSPROPERTY_TYPE_GET,
-                    },
-                },
-            },
-            PinId: pin_id,
-            Anonymous: KSP_PIN_0 { Flags: 0 }
-        };
+        let request = pin_prop(pin_id, KSPROPSETID_Pin, property_id.0 as u32, KSPROPERTY_TYPE_GET);
 
         let mut value = MaybeUninit::<T>::uninit();
         let mut nbytes_written_by_driver = 0u32;
@@ -196,6 +210,59 @@ impl WaveFilterInstance {
         }
     }
 
+    /// Query the pin factory's default (proposed) data format via
+    /// `KSPROPERTY_PIN_PROPOSEDATAFORMAT` GET for a specific pin.
+    /// 
+    /// Not all drivers implement this as it's optional.
+    pub fn get_pin_default_format(&self, pin_id: u32) -> WinResult<WaveFormat> {
+        let request = pin_prop(pin_id, KSPROPSETID_Pin, KSPROPERTY_PIN_PROPOSEDATAFORMAT.0 as u32, KSPROPERTY_TYPE_GET);
+
+        let mut required = 0u32;
+        unsafe {
+            if let Err(e) = DeviceIoControl(
+                self.handle,
+                IOCTL_KS_PROPERTY,
+                Some(&request as *const _ as *const c_void),
+                size_of::<KSP_PIN>() as u32,
+                None,
+                0,
+                Some(&mut required),
+                None,
+            ) {
+                let code = e.code();
+                if code != ERROR_MORE_DATA.to_hresult()
+                    && code != ERROR_INSUFFICIENT_BUFFER.to_hresult()
+                {
+                    return Err(e);
+                }
+            }
+        }
+        if required == 0 {
+            return Err(Error::from_hresult(STATUS_UNSUCCESSFUL.to_hresult()));
+        }
+
+        let mut buf = vec![0u8; required as usize];
+        let mut written = 0u32;
+        unsafe {
+            DeviceIoControl(
+                self.handle,
+                IOCTL_KS_PROPERTY,
+                Some(&request as *const _ as *const c_void),
+                size_of::<KSP_PIN>() as u32,
+                Some(buf.as_mut_ptr() as *mut c_void),
+                required,
+                Some(&mut written),
+                None,
+            )?;
+        }
+        buf.truncate(written as usize);
+        
+        match WaveFormat::from_ksdataformat_blob(&buf) {
+            Some(f) => Ok(f),
+            None => Err(ERROR_INVALID_DATA.into()),
+        }
+    }
+
     /// Creates a pin instance (opening).
     /// 
     /// Uses `KsCreatePin`, rather than manually using `DeviceIoControl` with `IOCTL_KS_CREATE`.
@@ -205,12 +272,13 @@ impl WaveFilterInstance {
     /// 
     /// - It's the documented way: [The page on KS Pins][1] quite literally says 'To create a pin connection, call the `KsCreatePin` routine.'
     /// 
-    /// - It takes `DesiredAccess`: `IOCTL_KS_CREATE` has no such field, and it inherits (I believe) from
+    /// - It takes `DesiredAccess`: `IOCTL_KS_CREATE` has no such field, and it inherits from
     /// the desired access with which the 'parent' filter was created with. This raises issues
-    /// for people who care about abiding to least-privilage. `GENERIC_WRITE` = data flowing
+    /// with anyone attempting to abide by least-privilages. `GENERIC_WRITE` = data flowing
     /// into the pin, `GENERIC_READ`, data flowing out of the pin.
     /// 
-    /// - It returns the true, raw `NTSTATUS`: `IOCTL_KS_CREATE` maps to a Win32-error, which loses granularity.
+    /// - It returns the true, raw `NTSTATUS`: `IOCTL_KS_CREATE` maps to a Win32-error, which loses granularity/
+    /// detail/truthfullness.
     /// 
     /// Downsides:
     /// - The error type is different
@@ -220,10 +288,11 @@ impl WaveFilterInstance {
     pub fn open_pin(
         &self,
         pin_id: u32,
+        interface_standard: KSINTERFACE_STANDARD,
         desired_access: GENERIC_ACCESS_RIGHTS,
-        wave_format: &WaveFormatExtensible
-    ) -> Result<PinInstance, NTSTATUS> {
-        let format_blob = wave_format.to_ksdataformat_blob();
+        wave_format: &WaveFormat,
+    ) -> WinResult<PinInstance> {
+        let format_blob = wave_format.to_ksdataformat_blob(); // Must be aligned
 
         // KSPIN_CONNECT header
         let connect = KSPIN_CONNECT {
@@ -231,7 +300,7 @@ impl WaveFilterInstance {
                 Anonymous: KSIDENTIFIER_0 {
                     Anonymous: KSIDENTIFIER_0_0 {
                         Set: KSINTERFACESETID_Standard,
-                        Id: KSINTERFACE_STANDARD_STREAMING.0 as u32,
+                        Id: interface_standard.0 as u32,
                         Flags: 0,
                     },
                 },
@@ -246,7 +315,7 @@ impl WaveFilterInstance {
                 },
             },
             PinId: pin_id,
-            PinToHandle: HANDLE::default(), // NULL = normal connection, otherwise it would be a bridge
+            PinToHandle: HANDLE::default(), // NULL = normal connection, not a bridge
             Priority: KSPRIORITY {
                 PriorityClass: KSPRIORITY_NORMAL,
                 PrioritySubClass: 1,
@@ -283,12 +352,117 @@ impl WaveFilterInstance {
             )
         };
 
-        // KsCreatePin's binding unfortunately returns u32 instead of a proper NTSTATUS
-        let status = NTSTATUS(raw_status as i32);
-        if status.is_err() {
-            return Err(status);
+        check_ks_status(raw_status)?;
+
+        // KsCreatePin can report success without writing a usable handle.
+        if pin_handle.is_invalid() {
+            return Err(Error::from_hresult(STATUS_UNSUCCESSFUL.to_hresult()));
         }
-        Ok(PinInstance::from_raw(pin_handle))
+
+        Ok( unsafe { PinInstance::from_raw(pin_handle) } )
+    }
+
+    /// Tries to negotiate an actual format with the pin, via
+    /// `KSPROPERTY_PIN_DATAINTERSECTION`, except all three fields are wildcards.
+    /// 
+    /// The pin should then be able to be opened successfully with the returned `WaveFormat`
+    pub fn negotiate_format_wildcard(&self, pin_id: u32) -> WinResult<WaveFormat> {
+        let kspin = pin_prop(pin_id, KSPROPSETID_Pin, KSPROPERTY_PIN_DATAINTERSECTION.0 as u32, KSPROPERTY_TYPE_GET);
+
+        let range = KSDATAFORMAT {
+            Anonymous: KSDATAFORMAT_0 {
+                FormatSize: size_of::<KSDATAFORMAT>() as u32,
+                Flags: 0,
+                SampleSize: 0,
+                Reserved: 0,
+                MajorFormat: KSDATAFORMAT_TYPE_WILDCARD,
+                SubFormat: KSDATAFORMAT_SUBTYPE_WILDCARD,
+                Specifier: KSDATAFORMAT_SPECIFIER_WILDCARD,
+            }
+        };
+
+        let multiple = KSMULTIPLE_ITEM {
+            Size: (size_of::<KSMULTIPLE_ITEM>() + size_of::<KSDATAFORMAT>()) as u32,
+            Count: 1,
+        };
+
+        let mut input = Vec::new();
+        input.extend_from_slice(unsafe { as_bytes(&kspin) });
+        input.extend_from_slice(unsafe { as_bytes(&multiple) });
+        input.extend_from_slice(unsafe { as_bytes(&range) });
+
+        let mut required = 0u32;
+        unsafe {
+            if let Err(e) = DeviceIoControl(
+                self.handle, IOCTL_KS_PROPERTY,
+                Some(input.as_ptr() as *const c_void), input.len() as u32,
+                None, 0,
+                Some(&mut required), None,
+            ) {
+                let c = e.code();
+                if c != ERROR_MORE_DATA.to_hresult()
+                    && c != ERROR_INSUFFICIENT_BUFFER.to_hresult()
+                {
+                    return Err(e);
+                }
+            }
+        }
+        if required == 0 {
+            return Err(Error::from_hresult(STATUS_UNSUCCESSFUL.to_hresult()));
+        }
+
+        let mut buf = vec![0u8; required as usize];
+        let mut written = 0u32;
+        unsafe {
+            DeviceIoControl(
+                self.handle, IOCTL_KS_PROPERTY,
+                Some(input.as_ptr() as *const c_void), input.len() as u32,
+                Some(buf.as_mut_ptr() as *mut c_void), required,
+                Some(&mut written), None,
+            )?;
+        }
+        buf.truncate(written as usize);
+
+        match WaveFormat::from_ksdataformat_blob(&buf) {
+            Some(wfmt) => Ok(wfmt),
+            None => Err(ERROR_INVALID_DATA.into()),
+        }
+    }
+
+    pub fn get_pin_name(&self, pin_id: u32) -> WinResult<String> {
+        let kspin = pin_prop(pin_id, KSPROPSETID_Pin, KSPROPERTY_PIN_NAME.0 as u32, KSPROPERTY_TYPE_GET);
+
+        let mut required = 0u32;
+        unsafe {
+            if let Err(e) = DeviceIoControl(
+                self.handle, IOCTL_KS_PROPERTY,
+                Some(&kspin as *const _ as *const c_void), size_of::<KSP_PIN>() as u32,
+                None, 0,
+                Some(&mut required), None,
+            ) {
+                let c = e.code();
+                if c != ERROR_MORE_DATA.to_hresult()
+                    && c != ERROR_INSUFFICIENT_BUFFER.to_hresult()
+                {
+                    return Err(e);
+                }
+            }
+        }
+
+        let mut buf = vec![0u16; (required as usize + 1) / 2];
+        let mut written = 0u32;
+        unsafe {
+            DeviceIoControl(
+                self.handle, IOCTL_KS_PROPERTY,
+                Some(&kspin as *const _ as *const c_void), size_of::<KSP_PIN>() as u32,
+                Some(buf.as_mut_ptr() as *mut c_void), required,
+                Some(&mut written), None,
+            )?;
+        }
+
+        // KS strings are NUL-terminated UTF-16
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Ok(String::from_utf16_lossy(&buf[..len]))
     }
 }
 
@@ -298,14 +472,27 @@ impl Drop for WaveFilterInstance {
     }
 }
 
+fn check_ks_status(raw: u32) -> WinResult<()> {
+    if raw == STATUS_SUCCESS.0 as u32 {
+        return Ok(());
+    }
+    let signed = raw as i32;
+    let hr = if signed < 0 {
+        NTSTATUS(signed).to_hresult()   // negative NTSTATUS is already HRESULT-shaped
+    } else {
+        HRESULT::from_win32(raw)        // positive Win32 error -> 0x8007xxxx
+    };
+    Err(Error::from_hresult(hr))
+}
+
 pub struct PinInstance {
     handle: HANDLE
 }
 
 impl PinInstance {
-    /// Takes a proper, initializated, not-dropped, valid `HANDLE` of a
-    /// a pin instance (created through an instance of a wave filter).
-    pub fn from_raw(handle: HANDLE) -> Self {
+    /// SAFETY: Takes a proper, initializated, not-dropped, valid HANDLE of a
+    /// a pin instance (instantiated through a wave filter instance).
+    pub unsafe fn from_raw(handle: HANDLE) -> Self {
         Self { handle }
     }
 
@@ -352,31 +539,64 @@ impl PinInstance {
     }
 
     /// The `PortClass` driver exposes no simple 'what driver is this under the hood'.
-    /// This is an (almost perfect) heuristical analysis approach.
+    /// This is a heuristical approach, probing for properties which each driver should
+    /// answer to.
     /// 
     /// What driver is in use is entirely an implementation detail, but determines whether
     /// or not things like a ringbuffer rather than copy-based buffering will be supported.
-    pub fn likely_driver_type(&self) -> PortClass {
-        let rt_prop     = KSPROPERTY_RTAUDIO_BUFFER             .0 as u32;
-        let cyclic_prop = KSPROPERTY_CONNECTION_ALLOCATORFRAMING.0 as u32;
-
+    /// 
+    /// Returns an error if a probe fails for any reason other than a
+    /// property being unsupported.
+    pub fn likely_driver_type(&self) -> WinResult<PortClass> {
         // Probe for WaveRT
-        if self.get_pin_property::<KSRTAUDIO_HWLATENCY>(KSPROPSETID_RtAudio, rt_prop).is_ok(){
-            return PortClass::WaveRt;
+        if is_supported(self.get_pin_property::<KSRTAUDIO_HWLATENCY>(
+            KSPROPSETID_RtAudio,
+            KSPROPERTY_RTAUDIO_HWLATENCY.0 as u32,
+        ))? {
+            return Ok(PortClass::WaveRt);
         }
 
         // Probe for WaveCyclic
-        if self.get_pin_property::<KSALLOCATOR_FRAMING>(KSPROPSETID_Connection, cyclic_prop).is_ok() {
-            return PortClass::WaveCyclic;
+        if is_supported(self.get_pin_property::<KSALLOCATOR_FRAMING>(
+            KSPROPSETID_Connection,
+            KSPROPERTY_CONNECTION_ALLOCATORFRAMING.0 as u32,
+        ))? {
+            return Ok(PortClass::WaveCyclic);
         }
 
         // Neither: assume WavePCI
-        PortClass::WavePci
+        Ok(PortClass::WavePci)
     }
 }
 
 impl Drop for PinInstance {
     fn drop(&mut self) {
         let _ = unsafe { CloseHandle(self.handle) };
+    }
+}
+
+fn is_supported<T>(probe: WinResult<T>) -> WinResult<bool> {
+    match probe {
+        Ok(_) => Ok(true),
+        Err(e) if e.code() == ERROR_SET_NOT_FOUND.to_hresult()
+                      || e.code() == ERROR_NOT_FOUND.to_hresult()
+                      || e.code() == ERROR_NO_MATCH.to_hresult() => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn pin_prop(pin_id: u32, set: GUID, property_id: u32, flags: u32) -> KSP_PIN {
+    KSP_PIN {
+        Property: KSIDENTIFIER {
+            Anonymous: KSIDENTIFIER_0 {
+                Anonymous: KSIDENTIFIER_0_0 {
+                    Set: set,
+                    Id: property_id,
+                    Flags: flags,
+                },
+            },
+        },
+        PinId: pin_id,
+        Anonymous: KSP_PIN_0 { Flags: 0 }
     }
 }
