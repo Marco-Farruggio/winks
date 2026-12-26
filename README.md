@@ -10,13 +10,17 @@ Currently supported:
 - Querying those wave filter instances' filter and pin factory properties.
 - Openening those wave filter's pins as `PinInstance`s.
 - Querying pin properties of those `PinInstance`s.
+- Querying filter's pin factory for the default format of a given pin, in various ways.
+- Query a filter's pin factory for the name of a given pin.
+- Opening a stream on a pin with a given `WaveFormat`, buffer size, and number of notifications.
+- Full access to the ringbuffer of a `LoopingStream`.
 
-- A safe wrapper and field deriver for `WAVEFORMATEXTENSIBLE`: `WaveFormatExtensible`.
+- A safe wrapper and field deriver for `WAVEFORMATEX` and `WAVEFORMATEXTENSIBLE`: `WaveFormat`.
 - Heuristical analysis of likely driver type (`PortClass::WavePci`, `WaveCyclic`, `WaveRT`).
 - Access to the underling raw handle of various types.
 - Conversion to the safe types through `from_raw` and such methods.
 
 ---
 WinKS is designed to be easy to use, and high-level, whilst still allowing the user full raw access and capabilities.
-See `examples/enumeration.rs` for an extremely simple example of enumerating all interfaces, all their factories,
-all their pins, and opening a render pin.
+See `examples/sine.rs` for an extremely simple example of enumerating all interfaces, all their factories,
+all their pins, and opening a render stream on a pin, playing a sine wave.
