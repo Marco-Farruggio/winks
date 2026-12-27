@@ -1,6 +1,6 @@
 [package]
 name = "winks"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 description = "A crate for Windows Kernel Streaming (audio) in Rust"
 license = "Apache-2.0"
