@@ -1,3 +1,7 @@
+[v0.3.0] 27/12/2026
+
+- Fixed: Error handling in `LoopingStream::wait_for_notification()`
+
 [v0.3.0] 26/12/2026
 
 - Added: Stream creation capabilities (looping only).

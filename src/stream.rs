@@ -46,6 +46,8 @@ use windows::{
             ERROR_IO_PENDING,
             E_UNEXPECTED,
             ERROR_TIMEOUT,
+            WAIT_OBJECT_0,
+            WAIT_TIMEOUT,
         },
     },
 };
@@ -65,7 +67,6 @@ pub struct LoopingStream<'a> {
     buffer: *mut u8,
     bytes: usize,
     barrier: bool,
-    block_align: u16,
 }
 
 impl<'a> LoopingStream<'a> {
@@ -78,7 +79,6 @@ impl<'a> LoopingStream<'a> {
             buffer: std::ptr::null_mut(),
             bytes: 0,
             barrier: false,
-            block_align,
         };
 
         let request = KSRTAUDIO_BUFFER_PROPERTY_WITH_NOTIFICATION {
