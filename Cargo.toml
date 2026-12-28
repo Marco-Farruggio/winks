@@ -1,6 +1,6 @@
 [package]
 name = "winks"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 description = "A crate for Windows Kernel Streaming (audio) in Rust"
 license = "Apache-2.0"
@@ -10,17 +10,17 @@ categories = ["multimedia::audio", "os::windows-apis"]
 
 [dependencies]
 windows = { version = "0.58", features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Storage_FileSystem",
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_Media_KernelStreaming",
     "Win32_Media_Multimedia",
     "Win32_Media_Audio",
-    "Win32_Devices_DeviceAndDriverInstallation",
-    "Win32_Storage_FileSystem",
-    "Win32_Security",
-    "Win32_System_IO",
     "Win32_System_Threading",
+    "Win32_System_IO",
 ] }
 
 [package.metadata.docs.rs]
-default-target = "x86_64-pc-windows-msvc"
-targets = ["x86_64-pc-windows-msvc"]
+default-target =  "x86_64-pc-windows-msvc"
+targets        = ["x86_64-pc-windows-msvc"]

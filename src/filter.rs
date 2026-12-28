@@ -14,11 +14,13 @@ use windows::{
             KSPROPERTY_PIN_NAME,
             KSPROPERTY_PIN_PROPOSEDATAFORMAT,
             KSPROPERTY_PIN_DATAINTERSECTION,
+            KSPROPERTY_PIN_PHYSICALCONNECTION,
             KSPROPSETID_Pin,
             KSIDENTIFIER,
             KSIDENTIFIER_0,
             KSIDENTIFIER_0_0,
-            KSPROPERTY_TYPE_GET,  // https://learn.microsoft.com/en-gb/windows-hardware/drivers/stream/ksproperty-structure#:~:text=Value,of%20KSPROPERTY_TYPE_SERIALIZERAW.
+            KSPROPERTY_TYPE_GET, // https://learn.microsoft.com/en-gb/windows-hardware/drivers/stream/ksproperty-structure#:~:text=Value,of%20KSPROPERTY_TYPE_SERIALIZERAW.
+            KSPROPERTY_TYPE_SET,
             IOCTL_KS_PROPERTY,
             KSP_PIN,
             KSP_PIN_0,
@@ -30,18 +32,9 @@ use windows::{
             KSDATAFORMAT_0,
             KSMULTIPLE_ITEM,
             KSINTERFACE_STANDARD,
-            // set                      narrower
+            // set                     narrower
             KSINTERFACESETID_Standard,
             KSMEDIUMSETID_Standard,    KSMEDIUM_TYPE_ANYINSTANCE,
-
-            // Only used for a heuristical guess at the driver Wave family type
-            KSPROPSETID_RtAudio,
-            KSPROPSETID_Connection,
-            KSPROPERTY_RTAUDIO_HWLATENCY,
-            KSPROPERTY_CONNECTION_ALLOCATORFRAMING,
-            KSRTAUDIO_HWLATENCY,
-            KSALLOCATOR_FRAMING,
-            
         },
         Foundation::{
             HANDLE,
@@ -51,11 +44,10 @@ use windows::{
             GENERIC_WRITE,
             NTSTATUS,
             ERROR_INSUFFICIENT_BUFFER,
-            ERROR_SET_NOT_FOUND,
             ERROR_MORE_DATA,
-            ERROR_NOT_FOUND,
-            ERROR_NO_MATCH,
             ERROR_INVALID_DATA,
+            ERROR_NO_MATCH,
+            STATUS_NO_MATCH,
             STATUS_SUCCESS,
             STATUS_UNSUCCESSFUL,
         },
@@ -63,44 +55,25 @@ use windows::{
     },
 };
 
-const KSDATAFORMAT_TYPE_WILDCARD:      GUID = GUID::zeroed();
-const KSDATAFORMAT_SUBTYPE_WILDCARD:   GUID = GUID::zeroed();
-const KSDATAFORMAT_SPECIFIER_WILDCARD: GUID = GUID::zeroed();
-
-pub type WinResult<T> = windows::core::Result<T>;
+use crate::{
+    formats::{
+        KsDataFormatBlob,
+        AudioFormat,
+        as_bytes,
+    },
+    enumerate::DeviceInterfacePath,
+    errors::WinResult,
+    pin::PinInstance,
+};
 
 use std::{
     ffi::c_void,
     mem::MaybeUninit,
 };
 
-use crate::wavefmt::{WaveFormat, KsDataFormatBlob, as_bytes};
-use crate::driver::PortClass;
-
-pub struct DeviceInterfacePath {
-    path: String, // technically lossy, but deviceinterface paths *should* be plain ASCII
-}
-
-impl DeviceInterfacePath {
-    /// SAFETY: both the pointer and length must be correct
-    pub unsafe fn from_utf16_lossy(data_pointer: *const u16, length: usize) -> Self {
-        Self {
-            path: String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(data_pointer, length) } )
-        }
-    }
-
-    pub fn bus(&self) -> Option<&str> {
-        self.path.trim_start_matches(r"\\?\").split('#').next()
-    }
-
-    pub fn name(&self) -> Option<&str> {
-        self.path.rsplit('\\').next() 
-    }
-
-    pub fn as_utf16(&self) -> Vec<u16> {
-        self.path.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-}
+pub const KSDATAFORMAT_TYPE_WILDCARD:      GUID = GUID::zeroed();
+pub const KSDATAFORMAT_SUBTYPE_WILDCARD:   GUID = GUID::zeroed();
+pub const KSDATAFORMAT_SPECIFIER_WILDCARD: GUID = GUID::zeroed();
 
 pub struct WaveFilterInstance {
     handle: HANDLE
@@ -135,16 +108,7 @@ impl WaveFilterInstance {
     }
     
     pub fn get_filter_property<T>(&self, set: GUID, property_id: KSPROPERTY_PIN) -> WinResult<T> {
-        let request = KSIDENTIFIER {
-            // `Anonymous` is a binding artifact due to the fact that C can have unnamed structs/unions, whereas rust can't
-            Anonymous: KSIDENTIFIER_0 {
-                Anonymous: KSIDENTIFIER_0_0 { // https://learn.microsoft.com/en-gb/windows-hardware/drivers/stream/ksproperty-structure
-                    Set: set,         // a GUID which identifies a KS property set
-                    Id: property_id.0 as u32, // specifies the member of the property set
-                    Flags: KSPROPERTY_TYPE_GET,         // specifies the request type
-                },
-            },
-        };
+        let request = filter_prop(set, property_id.0 as u32, KSPROPERTY_TYPE_GET);
 
         let mut value = MaybeUninit::<T>::uninit();
         let mut nbytes_written_by_driver = 0u32;
@@ -183,7 +147,7 @@ impl WaveFilterInstance {
     pub fn get_pin_factory_property<T>(&self, pin_id: u32, property_id: KSPROPERTY_PIN) -> WinResult<T> {
         // Set is hardcoded here, `KSPROPSETID_Pin` means specifically the pin factory already.
         // KSP_PIN = KSPROPERTY + PinId
-        let request = pin_prop(pin_id, KSPROPSETID_Pin, property_id.0 as u32, KSPROPERTY_TYPE_GET);
+        let request = pin_factory_prop(pin_id, KSPROPSETID_Pin, property_id.0 as u32, KSPROPERTY_TYPE_GET);
 
         let mut value = MaybeUninit::<T>::uninit();
         let mut nbytes_written_by_driver = 0u32;
@@ -211,12 +175,11 @@ impl WaveFilterInstance {
     }
 
     /// Query the pin factory's default (proposed) data format via
-    /// `KSPROPERTY_PIN_PROPOSEDATAFORMAT` GET for a specific pin.
-    /// 
-    /// Not all drivers implement this as it's optional.
-    pub fn get_pin_default_format(&self, pin_id: u32) -> WinResult<WaveFormat> {
-        let request = pin_prop(pin_id, KSPROPSETID_Pin, KSPROPERTY_PIN_PROPOSEDATAFORMAT.0 as u32, KSPROPERTY_TYPE_GET);
+    /// `KSPROPERTY_PIN_PROPOSEDATAFORMAT` GET for a specific pin. Not all drivers implement this as it's optional.
+    pub fn get_pin_default_format(&self, pin_id: u32) -> WinResult<AudioFormat> {
+        let request = pin_factory_prop(pin_id, KSPROPSETID_Pin, KSPROPERTY_PIN_PROPOSEDATAFORMAT.0 as u32, KSPROPERTY_TYPE_GET);
 
+        // First call: ask how many bytes the driver will return
         let mut required = 0u32;
         unsafe {
             if let Err(e) = DeviceIoControl(
@@ -241,6 +204,7 @@ impl WaveFilterInstance {
             return Err(Error::from_hresult(STATUS_UNSUCCESSFUL.to_hresult()));
         }
 
+        // Second call: read the blob
         let mut buf = vec![0u8; required as usize];
         let mut written = 0u32;
         unsafe {
@@ -257,9 +221,65 @@ impl WaveFilterInstance {
         }
         buf.truncate(written as usize);
         
-        match WaveFormat::from_ksdataformat_blob(&buf) {
+        match AudioFormat::from_ksdataformat_blob(&buf) {
             Some(f) => Ok(f),
             None => Err(ERROR_INVALID_DATA.into()),
+        }
+    }
+
+    /// KSPROPERTY_PIN_PHYSICALCONNECTION: the (filter_path, pin_id) wired to this pin
+    pub fn get_pin_physical_conn(&self, pin_id: u32) -> WinResult<(String, u32)> {
+        let request = pin_factory_prop(pin_id, KSPROPSETID_Pin, KSPROPERTY_PIN_PHYSICALCONNECTION.0 as u32, KSPROPERTY_TYPE_GET);
+
+        // KSPIN_PHYSICALCONNECTION { u32 Size; u32 Pin; u16 SymbolicLinkName[] }
+        // [TODO]: call twice, not a big buffer (see above). the 'correct' way
+        let mut buf = [0u32; 1024];
+        let mut written = 0;
+        unsafe {
+            DeviceIoControl(
+                self.as_raw_handle(),
+                IOCTL_KS_PROPERTY,
+                Some(&request as *const _ as *const c_void),
+                size_of::<KSP_PIN>() as u32,
+                Some(buf.as_mut_ptr() as *mut c_void),
+                size_of_val(&buf) as u32,
+                Some(&mut written),
+                None,
+            )?; // fails for pins with no physical connection, which is normal
+        }
+        let name: Vec<u16> = buf[2..(written as usize / 4).clamp(2, buf.len())]
+            .iter()
+            .flat_map(|w| [*w as u16, (*w >> 16) as u16])
+            .take_while(|&c| c != 0)
+            .collect();
+        Ok((String::from_utf16_lossy(&name), buf[1]))
+    }
+
+    pub fn propose_pin_format(&self, pin_id: u32, format: AudioFormat) -> WinResult<bool> {
+        let request = pin_factory_prop(pin_id, KSPROPSETID_Pin, KSPROPERTY_PIN_PROPOSEDATAFORMAT.0 as u32, KSPROPERTY_TYPE_SET);
+
+        let mut data = format.to_ksdataformat_blob();
+
+        let mut written = 0;
+        let result = unsafe {
+            DeviceIoControl(
+                self.as_raw_handle(),
+                IOCTL_KS_PROPERTY,
+                Some(&request as *const _ as *const c_void),
+                size_of::<KSP_PIN>() as u32,
+                // Even for SET, KS takes the property data in the 'output' buffer
+                Some(&mut data as *mut _ as *mut c_void),
+                size_of::<KsDataFormatBlob>() as u32,
+                Some(&mut written),
+                None,
+            )
+        };
+
+        match result {
+            Ok(()) => Ok(true),
+            Err(e) if e.code() == ERROR_NO_MATCH .to_hresult()
+                          || e.code() == STATUS_NO_MATCH.to_hresult() => Ok(false),
+            Err(e) => Err(e),
         }
     }
 
@@ -268,13 +288,13 @@ impl WaveFilterInstance {
     /// Uses `KsCreatePin`, rather than manually using `DeviceIoControl` with `IOCTL_KS_CREATE`.
     /// This is one of the few times where using the wrapper gives you more control than the actual
     /// manual way. This is because `KsCreatePin` does not actually wrap `DeviceIoControl`, it manually
-    /// construts an `IRP_MJ_CREATE` request, which is different from `IRP_MJ_DEVICE_CONTROL`.
+    /// constructs an `IRP_MJ_CREATE` request, which is different from `IRP_MJ_DEVICE_CONTROL`.
     /// 
-    /// - It's the documented way: [The page on KS Pins][1] quite literally says 'To create a pin connection, call the `KsCreatePin` routine.'
+    /// - It's the documented way: [The page on KS Pins](1) quite literally says 'To create a pin connection, call the `KsCreatePin` routine.'
     /// 
-    /// - It takes `DesiredAccess`: `IOCTL_KS_CREATE` has no such field, and it inherits from
+    /// - It takes `DesiredAccess`: `IOCTL_KS_CREATE` has no such field, and it inherits (I believe) from
     /// the desired access with which the 'parent' filter was created with. This raises issues
-    /// with anyone attempting to abide by least-privilages. `GENERIC_WRITE` = data flowing
+    /// for anyone caring about least-privilages. `GENERIC_WRITE` = data flowing
     /// into the pin, `GENERIC_READ`, data flowing out of the pin.
     /// 
     /// - It returns the true, raw `NTSTATUS`: `IOCTL_KS_CREATE` maps to a Win32-error, which loses granularity/
@@ -290,9 +310,12 @@ impl WaveFilterInstance {
         pin_id: u32,
         interface_standard: KSINTERFACE_STANDARD,
         desired_access: GENERIC_ACCESS_RIGHTS,
-        wave_format: &WaveFormat,
+        wave_format: &AudioFormat,
     ) -> WinResult<PinInstance> {
-        let format_blob = wave_format.to_ksdataformat_blob(); // Must be aligned
+        // The format blob: either from PROPOSEDATAFORMAT, or negotiate format.
+        // the default one is actually acquired via proposeddataformat, simply calling
+        // with GET.
+        let format_blob = wave_format.to_ksdataformat_blob(); // MUST BE ALIGNED
 
         // KSPIN_CONNECT header
         let connect = KSPIN_CONNECT {
@@ -354,7 +377,6 @@ impl WaveFilterInstance {
 
         check_ks_status(raw_status)?;
 
-        // KsCreatePin can report success without writing a usable handle.
         if pin_handle.is_invalid() {
             return Err(Error::from_hresult(STATUS_UNSUCCESSFUL.to_hresult()));
         }
@@ -365,9 +387,9 @@ impl WaveFilterInstance {
     /// Tries to negotiate an actual format with the pin, via
     /// `KSPROPERTY_PIN_DATAINTERSECTION`, except all three fields are wildcards.
     /// 
-    /// The pin should then be able to be opened successfully with the returned `WaveFormat`
-    pub fn negotiate_format_wildcard(&self, pin_id: u32) -> WinResult<WaveFormat> {
-        let kspin = pin_prop(pin_id, KSPROPSETID_Pin, KSPROPERTY_PIN_DATAINTERSECTION.0 as u32, KSPROPERTY_TYPE_GET);
+    /// the pin should be perfectly happy to open with the returned `AudioFormat`
+    pub fn negotiate_format_wildcard(&self, pin_id: u32) -> WinResult<AudioFormat> {
+        let kspin = pin_factory_prop(pin_id, KSPROPSETID_Pin, KSPROPERTY_PIN_DATAINTERSECTION.0 as u32, KSPROPERTY_TYPE_GET);
 
         let range = KSDATAFORMAT {
             Anonymous: KSDATAFORMAT_0 {
@@ -376,8 +398,8 @@ impl WaveFilterInstance {
                 SampleSize: 0,
                 Reserved: 0,
                 MajorFormat: KSDATAFORMAT_TYPE_WILDCARD,
-                SubFormat: KSDATAFORMAT_SUBTYPE_WILDCARD,
-                Specifier: KSDATAFORMAT_SPECIFIER_WILDCARD,
+                SubFormat:   KSDATAFORMAT_SUBTYPE_WILDCARD,
+                Specifier:   KSDATAFORMAT_SPECIFIER_WILDCARD,
             }
         };
 
@@ -386,6 +408,7 @@ impl WaveFilterInstance {
             Count: 1,
         };
 
+        // Input = KSP_PIN || KSMULTIPLE_ITEM || KSDATARANGE
         let mut input = Vec::new();
         input.extend_from_slice(unsafe { as_bytes(&kspin) });
         input.extend_from_slice(unsafe { as_bytes(&multiple) });
@@ -423,15 +446,16 @@ impl WaveFilterInstance {
         }
         buf.truncate(written as usize);
 
-        match WaveFormat::from_ksdataformat_blob(&buf) {
+        match AudioFormat::from_ksdataformat_blob(&buf) {
             Some(wfmt) => Ok(wfmt),
             None => Err(ERROR_INVALID_DATA.into()),
         }
     }
 
     pub fn get_pin_name(&self, pin_id: u32) -> WinResult<String> {
-        let kspin = pin_prop(pin_id, KSPROPSETID_Pin, KSPROPERTY_PIN_NAME.0 as u32, KSPROPERTY_TYPE_GET);
+        let kspin = pin_factory_prop(pin_id, KSPROPSETID_Pin, KSPROPERTY_PIN_NAME.0 as u32, KSPROPERTY_TYPE_GET);
 
+        // Call 1: get required size in bytes
         let mut required = 0u32;
         unsafe {
             if let Err(e) = DeviceIoControl(
@@ -449,6 +473,7 @@ impl WaveFilterInstance {
             }
         }
 
+        // Call 2: read the WCHAR buffer
         let mut buf = vec![0u16; (required as usize + 1) / 2];
         let mut written = 0u32;
         unsafe {
@@ -485,107 +510,7 @@ fn check_ks_status(raw: u32) -> WinResult<()> {
     Err(Error::from_hresult(hr))
 }
 
-pub struct PinInstance {
-    handle: HANDLE
-}
-
-impl PinInstance {
-    /// SAFETY: Takes a proper, initializated, not-dropped, valid HANDLE of a
-    /// a pin instance (instantiated through a wave filter instance).
-    pub unsafe fn from_raw(handle: HANDLE) -> Self {
-        Self { handle }
-    }
-
-    pub fn as_raw_handle(&self) -> HANDLE {
-        self.handle
-    }
-
-    pub fn get_pin_property<T>(&self, set: GUID, property_id: u32) -> WinResult<T> {
-        let request = KSIDENTIFIER {
-            // `Anonymous` is a binding artifact due to the fact that C can have unnamed structs/unions, whereas rust can't
-            Anonymous: KSIDENTIFIER_0 {
-                Anonymous: KSIDENTIFIER_0_0 { // https://learn.microsoft.com/en-gb/windows-hardware/drivers/stream/ksproperty-structure
-                    Set: set,         // a GUID which identifies a KS property set
-                    Id: property_id, // specifies the member of the property set
-                    Flags: KSPROPERTY_TYPE_GET,         // specifies the request type
-                },
-            },
-        };
-
-        let mut value = MaybeUninit::<T>::uninit();
-        let mut nbytes_written_by_driver = 0u32;
-
-        unsafe {
-            DeviceIoControl(
-                self.as_raw_handle(),
-                IOCTL_KS_PROPERTY,
-                Some(&request as *const KSIDENTIFIER as *const c_void),
-                size_of::<KSIDENTIFIER>() as u32,
-                Some(value.as_mut_ptr() as *mut c_void),
-                size_of::<T>() as u32,
-                Some(&mut nbytes_written_by_driver),
-                None, // synchronous IO, not asynchronous ('overlapped')
-            )?;
-
-            // Contract: a successful KS GET returns exactly size_of::<T>() bytes
-            if nbytes_written_by_driver as usize != size_of::<T>() {
-                return Err(windows::core::Error::from(
-                    windows::Win32::Foundation::ERROR_INVALID_DATA,
-                ));
-            }
-
-            Ok(value.assume_init())
-        }
-    }
-
-    /// The `PortClass` driver exposes no simple 'what driver is this under the hood'.
-    /// This is a heuristical approach, probing for properties which each driver should
-    /// answer to.
-    /// 
-    /// What driver is in use is entirely an implementation detail, but determines whether
-    /// or not things like a ringbuffer rather than copy-based buffering will be supported.
-    /// 
-    /// Returns an error if a probe fails for any reason other than a
-    /// property being unsupported.
-    pub fn likely_driver_type(&self) -> WinResult<PortClass> {
-        // Probe for WaveRT
-        if is_supported(self.get_pin_property::<KSRTAUDIO_HWLATENCY>(
-            KSPROPSETID_RtAudio,
-            KSPROPERTY_RTAUDIO_HWLATENCY.0 as u32,
-        ))? {
-            return Ok(PortClass::WaveRt);
-        }
-
-        // Probe for WaveCyclic
-        if is_supported(self.get_pin_property::<KSALLOCATOR_FRAMING>(
-            KSPROPSETID_Connection,
-            KSPROPERTY_CONNECTION_ALLOCATORFRAMING.0 as u32,
-        ))? {
-            return Ok(PortClass::WaveCyclic);
-        }
-
-        // Neither: assume WavePCI
-        Ok(PortClass::WavePci)
-    }
-}
-
-impl Drop for PinInstance {
-    fn drop(&mut self) {
-        let _ = unsafe { CloseHandle(self.handle) };
-    }
-}
-
-fn is_supported<T>(probe: WinResult<T>) -> WinResult<bool> {
-    match probe {
-        Ok(_) => Ok(true),
-        Err(e) if e.code() == ERROR_SET_NOT_FOUND.to_hresult()
-                      || e.code() == ERROR_NOT_FOUND.to_hresult()
-                      || e.code() == ERROR_NO_MATCH.to_hresult() => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
-fn pin_prop(pin_id: u32, set: GUID, property_id: u32, flags: u32) -> KSP_PIN {
+fn pin_factory_prop(pin_id: u32, set: GUID, property_id: u32, flags: u32) -> KSP_PIN {
     KSP_PIN {
         Property: KSIDENTIFIER {
             Anonymous: KSIDENTIFIER_0 {
@@ -598,5 +523,18 @@ fn pin_prop(pin_id: u32, set: GUID, property_id: u32, flags: u32) -> KSP_PIN {
         },
         PinId: pin_id,
         Anonymous: KSP_PIN_0 { Flags: 0 }
+    }
+}
+
+fn filter_prop(set: GUID, property_id: u32, flags: u32) -> KSIDENTIFIER {
+    KSIDENTIFIER {
+        // `Anonymous` is a binding artifact due to the fact that C can have unnamed structs/unions, whereas rust can't
+        Anonymous: KSIDENTIFIER_0 {
+            Anonymous: KSIDENTIFIER_0_0 { // https://learn.microsoft.com/en-gb/windows-hardware/drivers/stream/ksproperty-structure
+                Set: set,                    // a GUID which identifies a KS property set
+                Id: property_id,             // specifies the member of the property set
+                Flags: flags,                // specifies the request type
+            },
+        },
     }
 }

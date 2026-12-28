@@ -22,13 +22,15 @@ use windows::{
 };
 
 #[derive(Debug)]
-pub enum WaveFormat {
+pub enum AudioFormat {
     Extensible(WaveFormatExtensible),
     Ex(WaveFormatEx),
 }
 
-impl WaveFormat {
+impl AudioFormat {
     /// Parse a full `KSDATAFORMAT` blob (header + payload) into the right variant (ex/tensible)
+    /// (the only validation this does is that it is the right size to be 'cast'
+    /// this could perfectly happily pump out a 0ch 0sample_rate 0bit format)
     pub fn from_ksdataformat_blob(blob: &[u8]) -> Option<Self> {
         let ksd: KSDATAFORMAT = unsafe {
             std::ptr::read_unaligned(
@@ -54,7 +56,7 @@ impl WaveFormat {
 
     pub fn to_ksdataformat_blob(&self) -> KsDataFormatBlob {
         let payload_len = match self {
-            Self::Ex(_) => size_of::<WAVEFORMATEX>(),            // 18
+            Self::Ex(_)         => size_of::<WAVEFORMATEX        >(), // 18
             Self::Extensible(_) => size_of::<WAVEFORMATEXTENSIBLE>(), // 40
         };
         let len = size_of::<KSDATAFORMAT>() + payload_len;
@@ -132,7 +134,7 @@ impl WaveFormat {
         }   
     }
 
-    // frame align
+    /// Frame align
     pub fn block_align(&self) -> u16 {
         match self {
             Self::Extensible(f) => f.channels * (f.container_bits / 8),
@@ -214,7 +216,7 @@ impl WaveFormatExtensible {
     }
 
     /// parse a waveformatextensible payload (payload starts at wFormatTag)
-    /// needs wFormatTag == 0xFFFE and cbSize >= 22 (proper EXTENSIBLE)
+    /// needs wFormatTag == 0xFFFe and cbSize >= 22 (proper EXTENSIBLE)
     pub fn from_blob(payload: &[u8]) -> Option<Self> {
         if payload.len() < size_of::<WAVEFORMATEXTENSIBLE>() {
             return None;
@@ -240,8 +242,8 @@ impl WaveFormatExtensible {
 }
 
 /// WAVEFORMATEX
-/// - lacks a channel mask
-/// - lacks the capability to specific valid_bits
+/// lacks a ch mask
+/// lacks valid_bits
 #[derive(Debug)]
 pub struct WaveFormatEx {
     pub sample_rate: u32,
@@ -290,6 +292,10 @@ impl WaveFormatEx {
     }
 }
 
+/// Windows' has a macro `DEFINE_WAVEFORMATEX_GUID(tag)`
+/// which puts the 16-bit tag in `data1` of the fixed template `{00000000-0000-0010-8000-00aa00389b71}`
+/// 
+/// this uses KSDATAFORMAT_SUBTYPE_WAVEFORMATEX rather than hardcoding that template
 fn define_waveformatex_guid(tag: u16) -> GUID {
     let mut g= KSDATAFORMAT_SUBTYPE_WAVEFORMATEX;
     g.data1 = tag as u32;
@@ -297,7 +303,7 @@ fn define_waveformatex_guid(tag: u16) -> GUID {
 }
 
 fn wformat_tag_from_guid(guid: GUID) -> u16 {
-    guid.data1 as u16
+    guid.data1 as u16 // truncates, only valid 16bits are the lower ones
 }
 
 pub(crate) unsafe fn as_bytes<T>(v: &T) -> &[u8] {

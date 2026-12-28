@@ -1,0 +1,1 @@
+pub type WinResult<T> = windows::core::Result<T>;

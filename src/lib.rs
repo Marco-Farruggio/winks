@@ -1,7 +1,9 @@
 //! Windows Kernel Streaming
 
 pub mod enumerate;
-pub mod wavefmt;
-pub mod stream;
+pub mod formats;
+pub mod filter;
 pub mod driver;
-pub mod types;
+pub mod stream;
+pub mod errors;
+pub mod pin;

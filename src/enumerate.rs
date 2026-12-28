@@ -16,7 +16,7 @@ use windows::{
     },
 };
 
-use crate::types::{WinResult, DeviceInterfacePath};
+use crate::errors::WinResult;
 
 use std::mem::zeroed;
 
@@ -27,7 +27,7 @@ pub struct DeviceSearch {
 }
 
 impl DeviceSearch {
-    /// Create a new search, searching for present interfaces of `class` only.
+    /// Create a new search, searching for `class` only.
     /// 
     /// Example:
     /// 
@@ -71,9 +71,9 @@ impl Iterator for InterfaceIter<'_> {
             return None;
         }
         match self.fetch() {
-            Ok(Some(path)) => { self.index += 1; Some(Ok(path)) }
-            Ok(None)                            => { self.done = true; None }
-            Err(e)                       => { self.done = true; Some(Err(e)) }
+            Ok(Some(path)) => { self.index += 1;  Some(Ok(path)) }
+            Ok(None)                            => { self.done = true; None           } // clean end of the list
+            Err(e)                       => { self.done = true; Some(Err(e))   } // real failure, so stop
         }
     }
 }
@@ -131,5 +131,30 @@ impl InterfaceIter<'_> {
             while *p.add(len) != 0 { len += 1; }
             Ok(Some(DeviceInterfacePath::from_utf16_lossy(p, len)))
         }
+    }
+}
+
+pub struct DeviceInterfacePath {
+    path: String, // technically lossy, but deviceinterface paths *should* be plain ASCII
+}
+
+impl DeviceInterfacePath {
+    /// SAFETY: both the pointer and length must be correct
+    pub unsafe fn from_utf16_lossy(data_pointer: *const u16, length: usize) -> Self {
+        Self {
+            path: String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(data_pointer, length) } )
+        }
+    }
+
+    pub fn bus(&self) -> Option<&str> {
+        self.path.trim_start_matches(r"\\?\").split('#').next()
+    }
+
+    pub fn name(&self) -> Option<&str> {
+        self.path.rsplit('\\').next() 
+    }
+
+    pub fn as_utf16(&self) -> Vec<u16> {
+        self.path.encode_utf16().chain(std::iter::once(0)).collect()
     }
 }

@@ -14,6 +14,7 @@ Currently supported:
 - Querying pin properties of those `PinInstance`s.
 - Querying filter's pin factory for the default format of a given pin, in various ways.
 - Query a filter's pin factory for the name of a given pin.
+- Querying the pin's default format, in various ways, and proposing formats to the pin.
 - Opening a stream on a pin with a given `WaveFormat`, buffer size, and number of notifications.
 - Full access to the ringbuffer of a `LoopingStream`.
 

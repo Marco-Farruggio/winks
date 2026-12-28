@@ -29,6 +29,7 @@ use windows::{
             KSRTAUDIO_BUFFER,
             KSRTAUDIO_BUFFER_PROPERTY_WITH_NOTIFICATION,
 
+            // Only used for a heuristical (almost guarenteed) guess at the driver WAVE family type
             KSPROPSETID_Connection,
             KSPROPERTY_CONNECTION_STATE,
             KSPROPSETID_RtAudio,
@@ -54,12 +55,13 @@ use windows::{
 
 use std::ffi::c_void;
 
-use crate::types::{WinResult, PinInstance};
+use crate::errors::WinResult;
+use crate::pin::PinInstance;
 
-// streams are split into these categories:
-// capture/render
-// looping/standard (wavert vs wavepci&cyclic)
-// when looping: with notifications/without notifications
+/// streams are split into these categories:
+/// capture/render
+/// looping/standard (wavert vs wavepci&cyclic)
+/// when looping: with notifications/without notifications
 pub struct LoopingStream<'a> {
     pin: &'a PinInstance,
     event: HANDLE,
@@ -106,7 +108,7 @@ impl<'a> LoopingStream<'a> {
         Ok(s)
     }
 
-    /// The size of the ringbuffer in bytes
+    /// Buffer size in bytes (not frames).
     pub fn buffer_size(&self) -> usize {
         self.bytes
     }
@@ -153,7 +155,7 @@ impl<'a> LoopingStream<'a> {
         Ok(pos)
     }
 
-    /// Byte offset the hardware is currently playing
+    /// Byte offset the hardware is currently playing.
     pub fn play_offset(&self) -> WinResult<usize> {
         Ok(self.get_audio_pos()?.PlayOffset as usize % self.bytes)
     }
@@ -163,7 +165,7 @@ impl<'a> LoopingStream<'a> {
     }
 
     /// Blocks until the driver signals the next notification.
-    /// Only meaningful in `LoopingStreamState::Run`
+    /// This is only meaningful while the stream is in `LoopingStreamState::Run`.
     pub fn wait_for_notification(&mut self, timeout_ms: u32) -> WinResult<()> {
         match unsafe { WaitForSingleObject(self.event, timeout_ms) } {
             WAIT_OBJECT_0 => Ok(()),
@@ -176,6 +178,7 @@ impl<'a> LoopingStream<'a> {
 
 impl Drop for LoopingStream<'_> {
     fn drop(&mut self) {
+        // Walk backwards down the stairs of stream playing-ness
         let _ = self.set_state(LoopingStreamState::Pause);
         let _ = self.set_state(LoopingStreamState::Aquire);
         let _ = self.set_state(LoopingStreamState::Stop);
