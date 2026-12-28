@@ -1,4 +1,6 @@
 # winks
+[![Actions Status](https://github.com/Marco-Farruggio/winks/actions/workflows/ci.yml/badge.svg)](https://github.com/Marco-Farruggio/winks/actions/workflows/ci.yml) [![Crates.io](https://img.shields.io/crates/v/winks.svg)](https://crates.io/crates/winks) [![docs.rs](https://docs.rs/winks/badge.svg)](https://docs.rs/winks/)
+
 A work-in-progress safe-API Rust crate for WDM-KS.
 
 WINKS stands for Windows Kernel-Streaming.
