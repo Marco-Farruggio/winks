@@ -62,8 +62,8 @@ use crate::pin::PinInstance;
 /// capture/render
 /// looping/standard (wavert vs wavepci&cyclic)
 /// when looping: with notifications/without notifications
-pub struct LoopingStream<'a> {
-    pin: &'a PinInstance,
+pub struct LoopingStream {
+    pin: PinInstance,
     event: HANDLE,
     registered: bool,
     buffer: *mut u8,
@@ -71,8 +71,8 @@ pub struct LoopingStream<'a> {
     barrier: bool,
 }
 
-impl<'a> LoopingStream<'a> {
-    pub fn new(pin: &'a PinInstance, requested_buffer_size: u32, notification_count: u32, block_align: u16) -> WinResult<Self> {
+impl LoopingStream {
+    pub fn new(pin: PinInstance, requested_buffer_size: u32, notification_count: u32, block_align: u16) -> WinResult<Self> {
         let event = unsafe { CreateEventW(None, false, false, None)? };
         let mut s = Self {
             pin,
@@ -94,7 +94,7 @@ impl<'a> LoopingStream<'a> {
             NotificationCount: notification_count,
         };
         let mut out = KSRTAUDIO_BUFFER::default();
-        unsafe { ioctl(pin.as_raw_handle(), &request, &mut out)? };
+        unsafe { ioctl(s.pin.as_raw_handle(), &request, &mut out)? };
 
         s.buffer = out.BufferAddress as *mut u8;
         s.bytes = out.ActualBufferSize as usize;
@@ -176,11 +176,9 @@ impl<'a> LoopingStream<'a> {
     }
 }
 
-impl Drop for LoopingStream<'_> {
+impl Drop for LoopingStream {
     fn drop(&mut self) {
-        // Walk backwards down the stairs of stream playing-ness
         let _ = self.set_state(LoopingStreamState::Pause);
-        let _ = self.set_state(LoopingStreamState::Aquire);
         let _ = self.set_state(LoopingStreamState::Stop);
         if self.registered {
             let _ = self.notification(KSPROPERTY_RTAUDIO_UNREGISTER_NOTIFICATION_EVENT.0 as u32);

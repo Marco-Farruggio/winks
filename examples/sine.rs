@@ -141,7 +141,7 @@ fn try_open_render_pin(filter: &WaveFilterInstance) -> WinResult<()> {
     match filter.open_pin(pin_id, KSINTERFACE_STANDARD_LOOPED_STREAMING, GENERIC_WRITE, &wave_format) {
         Ok(pin) => {
             println!("  opened pin {pin_id} OK");
-            match LoopingStream::new(&pin, 1024, 2, wave_format.block_align()) {
+            match LoopingStream::new(pin, 1024, 2, wave_format.block_align()) {
                 Ok(mut stream) => {
                     match play_sine(&mut stream) {
                         Err(e) => {
@@ -149,12 +149,12 @@ fn try_open_render_pin(filter: &WaveFilterInstance) -> WinResult<()> {
                         }
                         Ok(()) => {}
                     }
+                    // stream drops here -> stops stream -> pin drops here -> closed automatically
                 }
                 Err(e) => {
                     println!("Failed to create a stream: {e}")
                 }
             }
-            // pin drops here -> closed automatically
         }
         Err(e) => {
             println!("  pin {pin_id}: open failed: {e} (Likely owned by WASAPI audiodg.exe)");
