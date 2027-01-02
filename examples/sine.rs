@@ -9,25 +9,13 @@ use windows::{
             KSCATEGORY_BRIDGE,
 
             KSPROPERTY_PIN_CINSTANCES,
-            KSPROPERTY_PIN_COMMUNICATION,
-            KSPROPERTY_PIN_DATAFLOW,
             KSPROPERTY_PIN_GLOBALCINSTANCES,
             KSPROPERTY_PIN_NECESSARYINSTANCES,
             KSPROPERTY_PIN_CATEGORY,
 
-            KSPIN_DATAFLOW_IN,
-            KSPIN_DATAFLOW_OUT,
-
-            KSPIN_COMMUNICATION_NONE,
-            KSPIN_COMMUNICATION_SINK,
-            KSPIN_COMMUNICATION_SOURCE,
-            KSPIN_COMMUNICATION_BOTH,
-            KSPIN_COMMUNICATION_BRIDGE,
 
             KSINTERFACE_STANDARD_LOOPED_STREAMING,
 
-            KSPIN_DATAFLOW,
-            KSPIN_COMMUNICATION,
             KSPIN_CINSTANCES,
         },
         Foundation::GENERIC_WRITE,
@@ -36,6 +24,7 @@ use windows::{
 
 use winks::{
     stream::{LoopingStream, LoopingStreamState},
+    pin::{PinDataflow, PinCommunication},
     filter::WaveFilterInstance,
     enumerate::DeviceSearch,
     errors::WinResult,
@@ -46,27 +35,14 @@ fn query_pins(filter: &WaveFilterInstance) -> WinResult<()> {
     println!("  pin factories: {n}");
 
     for pin_id in 0..n {
-        let dataflow:         KSPIN_DATAFLOW              = filter.get_pin_factory_property(pin_id, KSPROPERTY_PIN_DATAFLOW          )?;
-        let comm:             KSPIN_COMMUNICATION         = filter.get_pin_factory_property(pin_id, KSPROPERTY_PIN_COMMUNICATION     )?;
+        let dataflow = filter.get_pin_dataflow(pin_id)?;
+        let comm = filter.get_pin_communication(pin_id)?;
         let instances:        WinResult<KSPIN_CINSTANCES> = filter.get_pin_factory_property(pin_id, KSPROPERTY_PIN_CINSTANCES        );
         let global_instances: WinResult<KSPIN_CINSTANCES> = filter.get_pin_factory_property(pin_id, KSPROPERTY_PIN_GLOBALCINSTANCES  );
         let necessary:        WinResult<u32>              = filter.get_pin_factory_property(pin_id, KSPROPERTY_PIN_NECESSARYINSTANCES);
         let category:         WinResult<GUID>             = filter.get_pin_factory_property(pin_id, KSPROPERTY_PIN_CATEGORY          );
         let name                                  = filter.get_pin_name(pin_id).unwrap_or("Unknown".into());
 
-        let audio_dir = match dataflow {
-            KSPIN_DATAFLOW_IN  => "IN",
-            KSPIN_DATAFLOW_OUT => "OUT",
-            _ => "<Invalid>",
-        };
-        let comm_dir: &str = match comm {
-            KSPIN_COMMUNICATION_NONE   => "NONE",
-            KSPIN_COMMUNICATION_SINK   => "SINK",
-            KSPIN_COMMUNICATION_SOURCE => "SOURCE",
-            KSPIN_COMMUNICATION_BOTH   => "BOTH",
-            KSPIN_COMMUNICATION_BRIDGE => "BRIDGE",
-            _ => "<Invalid>",
-        };
         let category = match category {
             Ok(KSCATEGORY_RENDER)         => "RENDER",
             Ok(KSCATEGORY_CAPTURE)        => "CAPTURE",
@@ -76,7 +52,7 @@ fn query_pins(filter: &WaveFilterInstance) -> WinResult<()> {
             other => &format!("<Other: {other:?}>"),
         };
 
-        println!("    pin {pin_id}: dataflow={audio_dir} comm={comm_dir} category={category}");
+        println!("    pin {pin_id}: dataflow={dataflow:?} comm={comm:?} category={category}");
         println!("      name: {name}");
         let counts = |r: WinResult<KSPIN_CINSTANCES>| r.map(|c| (c.CurrentCount, c.PossibleCount));
         println!("      instances (current, possible): {:?}", counts(instances));
@@ -110,10 +86,9 @@ fn main() -> WinResult<()> {
 
 fn find_render_pin(filter: &WaveFilterInstance) -> WinResult<Option<u32>> {
     for pin_id in 0..filter.npins()? {
-        let dataflow:      KSPIN_DATAFLOW      = filter.get_pin_factory_property(pin_id, KSPROPERTY_PIN_DATAFLOW)?;
-        let communication: KSPIN_COMMUNICATION = filter.get_pin_factory_property(pin_id, KSPROPERTY_PIN_COMMUNICATION)?;
-
-        if dataflow == KSPIN_DATAFLOW_IN && communication == KSPIN_COMMUNICATION_SINK { // data flows into the pin
+        let dataflow = filter.get_pin_dataflow(pin_id)?;
+        let communication = filter.get_pin_communication(pin_id)?;
+        if dataflow == PinDataflow::In && communication == PinCommunication::Sink { // data flows into the pin
             return Ok(Some(pin_id))
         }
     }
