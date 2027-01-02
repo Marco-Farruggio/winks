@@ -12,9 +12,23 @@ use windows::{
             KSPROPERTY_PIN,
             KSPROPERTY_PIN_CTYPES,
             KSPROPERTY_PIN_NAME,
+            KSPROPERTY_PIN_PHYSICALCONNECTION,
             KSPROPERTY_PIN_PROPOSEDATAFORMAT,
             KSPROPERTY_PIN_DATAINTERSECTION,
-            KSPROPERTY_PIN_PHYSICALCONNECTION,
+            KSPROPERTY_PIN_CONSTRAINEDDATARANGES,
+            KSPROPERTY_PIN_DATARANGES,
+            KSPROPERTY_PIN_COMMUNICATION,
+            KSPROPERTY_PIN_DATAFLOW,
+
+            // [TODO]: `try_into`/helpers on PinDataflow and PinCommunication, including to_raw()s
+            KSPIN_DATAFLOW_IN,
+            KSPIN_DATAFLOW_OUT,
+            KSPIN_COMMUNICATION_NONE,
+            KSPIN_COMMUNICATION_SINK,
+            KSPIN_COMMUNICATION_SOURCE,
+            KSPIN_COMMUNICATION_BOTH,
+            KSPIN_COMMUNICATION_BRIDGE,
+
             KSPROPSETID_Pin,
             KSIDENTIFIER,
             KSIDENTIFIER_0,
@@ -61,9 +75,15 @@ use crate::{
         AudioFormat,
         as_bytes,
     },
+    pin::{
+        PinCommunication,
+        PinDataflow,
+    },
     enumerate::DeviceInterfacePath,
     errors::WinResult,
     pin::PinInstance,
+    data_range,
+    size,
 };
 
 use std::{
@@ -118,20 +138,41 @@ impl WaveFilterInstance {
                 self.as_raw_handle(),
                 IOCTL_KS_PROPERTY,
                 Some(&request as *const KSIDENTIFIER as *const c_void),
-                size_of::<KSIDENTIFIER>() as u32,
+                size!(KSIDENTIFIER as u32),
                 Some(value.as_mut_ptr() as *mut c_void),
-                size_of::<T>() as u32,
+                size!(T as u32),
                 Some(&mut nbytes_written_by_driver),
                 None, // synchronous IO, not asynchronous ('overlapped')
             )?;
 
-            if nbytes_written_by_driver as usize != size_of::<T>() {
+            if nbytes_written_by_driver as usize != size!(T) {
                 return Err(windows::core::Error::from(
                     windows::Win32::Foundation::ERROR_INVALID_DATA,
                 ));
             }
 
             Ok(value.assume_init())
+        }
+    }
+
+    /// Queries this filter's pin factory for the dataflow direction of a given pin.
+    pub fn get_pin_dataflow(&self, pin_id: u32) -> WinResult<PinDataflow> {
+        match self.get_pin_factory_property(pin_id, KSPROPERTY_PIN_DATAFLOW)? {
+            KSPIN_DATAFLOW_IN  => Ok(PinDataflow::In ),
+            KSPIN_DATAFLOW_OUT => Ok(PinDataflow::Out),
+            _ => Err(windows::core::Error::from(ERROR_INVALID_DATA))
+        }
+    }
+
+    /// Queries this filter's pin factory for the communication direction of a given pin.
+    pub fn get_pin_communication(&self, pin_id: u32) -> WinResult<PinCommunication> {
+        match self.get_pin_factory_property(pin_id, KSPROPERTY_PIN_COMMUNICATION)? {
+            KSPIN_COMMUNICATION_NONE   => Ok(PinCommunication::None  ),
+            KSPIN_COMMUNICATION_SINK   => Ok(PinCommunication::Sink  ),
+            KSPIN_COMMUNICATION_SOURCE => Ok(PinCommunication::Source),
+            KSPIN_COMMUNICATION_BOTH   => Ok(PinCommunication::Both  ),
+            KSPIN_COMMUNICATION_BRIDGE => Ok(PinCommunication::Bridge),
+            _ => Err(windows::core::Error::from(ERROR_INVALID_DATA))
         }
     }
 
@@ -157,17 +198,17 @@ impl WaveFilterInstance {
                 self.as_raw_handle(),
                 IOCTL_KS_PROPERTY,
                 Some(&request as *const KSP_PIN as *const c_void),
-                size_of::<KSP_PIN>() as u32,
+                size!(KSP_PIN as u32),
                 Some(value.as_mut_ptr() as *mut c_void),
-                size_of::<T>() as u32,
+                size!(T as u32),
                 Some(&mut nbytes_written_by_driver),
                 None,
             )?;
 
-            // Contract: a successful KS GET returns exactly size_of::<T>() bytes
-            if nbytes_written_by_driver as usize != size_of::<T>() {
+            // Contract: a successful KS GET returns exactly size!(T>() bytes
+            if nbytes_written_by_driver as usize != size!(T) {
                 return Err(windows::core::Error::from(
-                    windows::Win32::Foundation::ERROR_INVALID_DATA,
+                    windows::Win32::Foundation::ERROR_INVALID_DATA, // [TODO]: `bail!()` enum, literally this
                 ));
             }
             Ok(value.assume_init())
@@ -186,7 +227,7 @@ impl WaveFilterInstance {
                 self.handle,
                 IOCTL_KS_PROPERTY,
                 Some(&request as *const _ as *const c_void),
-                size_of::<KSP_PIN>() as u32,
+                size!(KSP_PIN as u32),
                 None,
                 0,
                 Some(&mut required),
@@ -212,7 +253,7 @@ impl WaveFilterInstance {
                 self.handle,
                 IOCTL_KS_PROPERTY,
                 Some(&request as *const _ as *const c_void),
-                size_of::<KSP_PIN>() as u32,
+                size!(KSP_PIN as u32),
                 Some(buf.as_mut_ptr() as *mut c_void),
                 required,
                 Some(&mut written),
@@ -240,7 +281,7 @@ impl WaveFilterInstance {
                 self.as_raw_handle(),
                 IOCTL_KS_PROPERTY,
                 Some(&request as *const _ as *const c_void),
-                size_of::<KSP_PIN>() as u32,
+                size!(KSP_PIN as u32),
                 Some(buf.as_mut_ptr() as *mut c_void),
                 size_of_val(&buf) as u32,
                 Some(&mut written),
@@ -266,10 +307,10 @@ impl WaveFilterInstance {
                 self.as_raw_handle(),
                 IOCTL_KS_PROPERTY,
                 Some(&request as *const _ as *const c_void),
-                size_of::<KSP_PIN>() as u32,
+                size!(KSP_PIN as u32),
                 // Even for SET, KS takes the property data in the 'output' buffer
                 Some(&mut data as *mut _ as *mut c_void),
-                size_of::<KsDataFormatBlob>() as u32,
+                size!(KsDataFormatBlob as u32),
                 Some(&mut written),
                 None,
             )
@@ -281,6 +322,76 @@ impl WaveFilterInstance {
                           || e.code() == STATUS_NO_MATCH.to_hresult() => Ok(false),
             Err(e) => Err(e),
         }
+    }
+
+    /// Queries this filter's pin factory for a pin's supported data ranges.
+    /// 
+    /// Currently only supports audio data ranges (`AudioDataRange`).
+    pub fn get_pin_data_ranges(&self, pin_id: u32) -> WinResult<Vec<data_range::AudioDataRange>> {
+        self.pin_data_ranges_for(pin_id, KSPROPERTY_PIN_DATARANGES)
+    }
+
+    ///  Queries this filter's pin factory for a pin's supported data ranges, constrained by it's current operation.
+    /// 
+    /// Currently only supports audio data ranges (`AudioDataRange`).
+    pub fn get_pin_constrained_data_ranges(&self, pin_id: u32) -> WinResult<Vec<data_range::AudioDataRange>> {
+        self.pin_data_ranges_for(pin_id, KSPROPERTY_PIN_CONSTRAINEDDATARANGES)
+    }
+
+    fn pin_data_ranges_for(&self, pin_id: u32, property: KSPROPERTY_PIN) -> WinResult<Vec<data_range::AudioDataRange>> {
+        let buf = self.get_pin_prop_blob(pin_id, property)?;
+        data_range::parse_data_ranges(&buf)
+    }
+
+    /// The classic two-call model for `DeviceIoControl` for variable-length pin-factory
+    /// properties.
+    /// 
+    /// Returns the raw response as a blob (hence the name).
+    fn get_pin_prop_blob(&self, pin_id: u32, property: KSPROPERTY_PIN) -> WinResult<Vec<u8>> {
+        let request = pin_factory_prop(pin_id, KSPROPSETID_Pin, property.0 as u32, KSPROPERTY_TYPE_GET);
+
+        // call1: find out the required buffer size.
+        // errors other than ERROR_MORE_DATA and ERROR_INSUFFICIENT_BUFFER are treated as fatal and early return
+        let mut required = 0u32;
+        let first = unsafe {
+            DeviceIoControl(
+                self.as_raw_handle(),
+                IOCTL_KS_PROPERTY,
+                Some(&request as *const KSP_PIN as *const _),
+                size!(KSP_PIN as u32),
+                None,
+                0,
+                Some(&mut required),
+                None,
+            )
+        };
+
+        if let Err(e) = first {
+            let code = e.code();
+            if code != ERROR_MORE_DATA          .to_hresult()
+            && code != ERROR_INSUFFICIENT_BUFFER.to_hresult()
+            {
+                return Err(e.into());
+            }
+        }
+
+        // call2: real data with hopefully a correctly sized buffer
+        let mut buf = vec![0u8; required as usize];
+        let mut written = 0u32;
+        unsafe {
+            DeviceIoControl(
+                self.as_raw_handle(),
+                IOCTL_KS_PROPERTY,
+                Some(&request as *const KSP_PIN as *const _),
+                size!(KSP_PIN as u32),
+                Some(buf.as_mut_ptr().cast()),
+                required,
+                Some(&mut written),
+                None,
+            )?;
+        }
+        buf.truncate(written as usize); // just incase
+        Ok(buf)
     }
 
     /// Creates a pin instance (opening).
@@ -346,9 +457,9 @@ impl WaveFilterInstance {
         };
 
         // A stack array of u64 guarentees alignment for `KsCreatePin's` *const KSPIN_CONNECT
-        const FORMAT_LEN: usize = size_of::<KsDataFormatBlob>(); // 104
-        const TOTAL: usize = size_of::<KSPIN_CONNECT>() + FORMAT_LEN;
-        const WORDS: usize = (TOTAL + size_of::<u64>() - 1) / size_of::<u64>();
+        const FORMAT_LEN: usize = size!(KsDataFormatBlob); // 104
+        const TOTAL: usize = size!(KSPIN_CONNECT) + FORMAT_LEN;
+        const WORDS: usize = (TOTAL + size!(u64) - 1) / size!(u64);
 
         let mut buf = [0u64; WORDS];
         unsafe {
@@ -356,11 +467,11 @@ impl WaveFilterInstance {
             std::ptr::copy_nonoverlapping(
                 &connect as *const KSPIN_CONNECT as *const u8,
                 dst,
-                size_of::<KSPIN_CONNECT>(),
+                size!(KSPIN_CONNECT),
             );
             std::ptr::copy_nonoverlapping(
                 format_blob.as_ptr(),
-                dst.add(size_of::<KSPIN_CONNECT>()),
+                dst.add(size!(KSPIN_CONNECT)),
                 FORMAT_LEN,
             );
         }
@@ -393,7 +504,7 @@ impl WaveFilterInstance {
 
         let range = KSDATAFORMAT {
             Anonymous: KSDATAFORMAT_0 {
-                FormatSize: size_of::<KSDATAFORMAT>() as u32,
+                FormatSize: size!(KSDATAFORMAT as u32),
                 Flags: 0,
                 SampleSize: 0,
                 Reserved: 0,
@@ -404,7 +515,7 @@ impl WaveFilterInstance {
         };
 
         let multiple = KSMULTIPLE_ITEM {
-            Size: (size_of::<KSMULTIPLE_ITEM>() + size_of::<KSDATAFORMAT>()) as u32,
+            Size: size!(KSMULTIPLE_ITEM, KSDATAFORMAT as u32),
             Count: 1,
         };
 
@@ -460,7 +571,7 @@ impl WaveFilterInstance {
         unsafe {
             if let Err(e) = DeviceIoControl(
                 self.handle, IOCTL_KS_PROPERTY,
-                Some(&kspin as *const _ as *const c_void), size_of::<KSP_PIN>() as u32,
+                Some(&kspin as *const _ as *const c_void), size!(KSP_PIN as u32),
                 None, 0,
                 Some(&mut required), None,
             ) {
@@ -479,7 +590,7 @@ impl WaveFilterInstance {
         unsafe {
             DeviceIoControl(
                 self.handle, IOCTL_KS_PROPERTY,
-                Some(&kspin as *const _ as *const c_void), size_of::<KSP_PIN>() as u32,
+                Some(&kspin as *const _ as *const c_void), size!(KSP_PIN as u32),
                 Some(buf.as_mut_ptr() as *mut c_void), required,
                 Some(&mut written), None,
             )?;

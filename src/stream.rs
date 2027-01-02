@@ -57,6 +57,7 @@ use std::ffi::c_void;
 
 use crate::errors::WinResult;
 use crate::pin::PinInstance;
+use crate::size;
 
 /// streams are split into these categories:
 /// capture/render
@@ -72,6 +73,7 @@ pub struct LoopingStream {
 }
 
 impl LoopingStream {
+    /// Opens a new `LoopingStream` (WaveRT) on a `PinInstance`.
     pub fn new(pin: PinInstance, requested_buffer_size: u32, notification_count: u32, block_align: u16) -> WinResult<Self> {
         let event = unsafe { CreateEventW(None, false, false, None)? };
         let mut s = Self {
@@ -99,6 +101,11 @@ impl LoopingStream {
         s.buffer = out.BufferAddress as *mut u8;
         s.bytes = out.ActualBufferSize as usize;
         s.barrier = out.CallMemoryBarrier.as_bool();
+
+        // sanity checks:
+        // - buffer pointer is null
+        // - buffer length is 0
+        // - buffer length is not evenly divisble into two halves of whole frames
         if s.buffer.is_null() || s.bytes == 0 || s.bytes % (2 * block_align as usize) != 0 {
             return Err(E_UNEXPECTED.into());
         }
@@ -156,10 +163,15 @@ impl LoopingStream {
     }
 
     /// Byte offset the hardware is currently playing.
+    ///
+    /// The behaviour of this value differs between capture/render.
     pub fn play_offset(&self) -> WinResult<usize> {
         Ok(self.get_audio_pos()?.PlayOffset as usize % self.bytes)
     }
 
+    /// Byte offset the hardware is currently writing.
+    ///
+    /// The behaviour of this value differs between capture/render.
     pub fn write_offset(&self) -> WinResult<usize> {
         Ok(self.get_audio_pos()?.WriteOffset as usize % self.bytes)
     }
@@ -173,6 +185,11 @@ impl LoopingStream {
             // WAIT_FAILED: the reason is in GetLastError
             _ => Err(Error::from_win32()),
         }
+    }
+
+    /// Exposes the underlying pin instance.
+    pub fn pin_instance(&self) -> &PinInstance {
+        &self.pin
     }
 }
 
@@ -224,10 +241,10 @@ unsafe fn ioctl<I, O>(pin: HANDLE, input: &I, output: &mut O) -> WinResult<()> {
     let mut result =  unsafe { DeviceIoControl(
         pin,
         IOCTL_KS_PROPERTY,
-        Some(input as *const I as *const c_void),
-        size_of::<I>() as u32,
-        Some(output as *mut O as *mut c_void),
-        size_of::<O>() as u32,
+        Some(input  as *const I as *const c_void),
+        size!(I as u32),
+        Some(output as *mut   O as *mut   c_void),
+        size!(O as u32),
         Some(&mut returned),
         Some(&mut ov),
     ) };

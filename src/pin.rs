@@ -28,8 +28,9 @@ use windows::{
     },
 };
 
-use crate::errors::WinResult;
 use crate::driver::PortClass;
+use crate::errors::WinResult;
+use crate::size;
 
 use std::{
     ffi::c_void,
@@ -74,15 +75,15 @@ impl PinInstance {
                 self.as_raw_handle(),
                 IOCTL_KS_PROPERTY,
                 Some(&request as *const KSIDENTIFIER as *const c_void),
-                size_of::<KSIDENTIFIER>() as u32,
+                size!(KSIDENTIFIER as u32),
                 Some(value.as_mut_ptr() as *mut c_void),
-                size_of::<T>() as u32,
+                size!(T as u32),
                 Some(&mut nbytes_written_by_driver),
                 None, // synchronous IO, not asynchronous ('overlapped')
             )?;
 
             // Contract: a successful KS GET returns exactly size_of::<T>() bytes
-            if nbytes_written_by_driver as usize != size_of::<T>() {
+            if nbytes_written_by_driver as usize != size!(T) {
                 return Err(windows::core::Error::from(
                     windows::Win32::Foundation::ERROR_INVALID_DATA,
                 ));
@@ -142,4 +143,37 @@ fn is_supported<T>(probe: WinResult<T>) -> WinResult<bool> {
                       || e.code() == ERROR_NO_MATCH     .to_hresult() => Ok(false),
         Err(e) => Err(e),
     }
+}
+
+/// Describes the flow of streamed data from the perspective of the pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PinDataflow {
+    /// Data flows into the pin from outside.
+    In,
+    /// Data flows out of the pin from inside.
+    Out,
+}
+
+/// Describes the directions in which a pin instance can communicate via
+/// IRP packets.
+/// 
+/// Windows Docs: [KSPIN_COMMUNICATION](https://learn.microsoft.com/en-gb/windows-hardware/drivers/ddi/ks/ne-ks-kspin_communication)
+/// Note: Some documentation regarding this is mistaken. Please see [my PR to fix this](https://github.com/MicrosoftDocs/windows-driver-docs/pull/4066).
+/// The above link serves as the source of truth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PinCommunication {
+    /// No IRP communication. This means that the pin is internal to the filter graph.
+    None,
+    /// IRP sink only
+    Sink,
+    /// IRP source only
+    Source,
+    /// Able to send and receive IRP (duplex)
+    Both,
+    /// Represents a physical hardwired connections. The pin exists at the edge of the KS graph (an endpoint).
+    /// Some [documentation sources][1] state that 'instances can be created on it to receive non-KS I/O requests.'
+    /// Note: that page is known to contain some [mistaken documentation](https://github.com/MicrosoftDocs/windows-driver-docs/pull/4066).
+    /// 
+    /// [1]: https://learn.microsoft.com/en-gb/windows-hardware/drivers/stream/ksproperty-pin-communication
+    Bridge,
 }

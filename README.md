@@ -24,6 +24,13 @@ Currently supported:
 - Conversion to the safe types through `from_raw` and such methods.
 
 ---
+
 WinKS is designed to be easy to use, and high-level, whilst still allowing the user full raw access and capabilities.
 See `examples/sine.rs` for an extremely simple example of enumerating all interfaces, all their factories,
 all their pins, and opening a render stream on a pin, playing a sine wave.
+
+---
+
+Conventions
+
+winks adheres to SemanticVersioning, Homogeneous-vs-Heterogeneous module naming, and does not conform to any formalised stylistic guidelines (e.g. `rustfmt`).

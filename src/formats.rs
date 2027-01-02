@@ -21,6 +21,8 @@ use windows::{
     },
 };
 
+use crate::size;
+
 #[derive(Debug)]
 pub enum AudioFormat {
     Extensible(WaveFormatExtensible),
@@ -34,7 +36,7 @@ impl AudioFormat {
     pub fn from_ksdataformat_blob(blob: &[u8]) -> Option<Self> {
         let ksd: KSDATAFORMAT = unsafe {
             std::ptr::read_unaligned(
-                blob.first_chunk::<{ size_of::<KSDATAFORMAT>() }>()?.as_ptr().cast(),
+                blob.first_chunk::<{ size!(KSDATAFORMAT) }>()?.as_ptr().cast(),
             )
         };
         let inner = unsafe { ksd.Anonymous };
@@ -44,7 +46,7 @@ impl AudioFormat {
         }
 
         let blob    = blob.get(..inner.FormatSize as usize)?;
-        let payload = blob.get(size_of::<KSDATAFORMAT>()..)?;
+        let payload = blob.get(size!(KSDATAFORMAT)..      )?;
 
         let tag = u16::from_le_bytes(*payload.first_chunk::<2>()?);
         if tag == WAVE_FORMAT_EXTENSIBLE as u16 {
@@ -56,10 +58,10 @@ impl AudioFormat {
 
     pub fn to_ksdataformat_blob(&self) -> KsDataFormatBlob {
         let payload_len = match self {
-            Self::Ex(_)         => size_of::<WAVEFORMATEX        >(), // 18
-            Self::Extensible(_) => size_of::<WAVEFORMATEXTENSIBLE>(), // 40
+            Self::Ex(_)         => size!(WAVEFORMATEX        ), // 18
+            Self::Extensible(_) => size!(WAVEFORMATEXTENSIBLE), // 40
         };
-        let len = size_of::<KSDATAFORMAT>() + payload_len;
+        let len = size!(KSDATAFORMAT) + payload_len;
 
         let header = KSDATAFORMAT {
             Anonymous: KSDATAFORMAT_0 {
@@ -218,7 +220,7 @@ impl WaveFormatExtensible {
     /// parse a waveformatextensible payload (payload starts at wFormatTag)
     /// needs wFormatTag == 0xFFFe and cbSize >= 22 (proper EXTENSIBLE)
     pub fn from_blob(payload: &[u8]) -> Option<Self> {
-        if payload.len() < size_of::<WAVEFORMATEXTENSIBLE>() {
+        if payload.len() < size!(WAVEFORMATEXTENSIBLE) {
             return None;
         }
         let wfe: WAVEFORMATEXTENSIBLE = unsafe {
@@ -273,7 +275,7 @@ impl WaveFormatEx {
     /// Parse a WAVEFORMATEX payload (payload starts at wFormatTag).
     /// refuses an extensible payload (wFormatTag == 0xFFFE).
     pub fn from_blob(payload: &[u8]) -> Option<Self> {
-        if payload.len() < size_of::<WAVEFORMATEX>() {
+        if payload.len() < size!(WAVEFORMATEX) {
             return None;
         }
         let wfx: WAVEFORMATEX = unsafe {
@@ -307,7 +309,7 @@ fn wformat_tag_from_guid(guid: GUID) -> u16 {
 }
 
 pub(crate) unsafe fn as_bytes<T>(v: &T) -> &[u8] {
-    unsafe { std::slice::from_raw_parts(v as *const T as *const u8, size_of::<T>()) }
+    unsafe { std::slice::from_raw_parts(v as *const T as *const u8, size!(T)) }
 }
 
 #[repr(C, align(8))]

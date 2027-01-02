@@ -17,6 +17,7 @@ use windows::{
 };
 
 use crate::errors::WinResult;
+use crate::size;
 
 use std::mem::zeroed;
 
@@ -85,7 +86,7 @@ impl InterfaceIter<'_> {
     fn fetch(&self) -> WinResult<Option<DeviceInterfacePath>> {
         unsafe {
             let mut data: SP_DEVICE_INTERFACE_DATA = zeroed();
-            data.cbSize = size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
+            data.cbSize = size!(SP_DEVICE_INTERFACE_DATA as u32);
 
             if let Err(e) = SetupDiEnumDeviceInterfaces(
                 self.search.set,
@@ -116,7 +117,7 @@ impl InterfaceIter<'_> {
 
             let mut buf = vec![0u32; (required as usize + 3) / 4];
             let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
-            (*detail).cbSize = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
+            (*detail).cbSize = size!(SP_DEVICE_INTERFACE_DETAIL_DATA_W as u32);
             SetupDiGetDeviceInterfaceDetailW(
                 self.search.set,
                 &data,
