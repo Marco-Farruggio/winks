@@ -31,6 +31,6 @@ all their pins, and opening a render stream on a pin, playing a sine wave.
 
 ---
 
-Conventions
+### Conventions
 
 winks adheres to SemanticVersioning, Homogeneous-vs-Heterogeneous module naming, and does not conform to any formalised stylistic guidelines (e.g. `rustfmt`).
