@@ -42,6 +42,8 @@ fn query_pins(filter: &WaveFilterInstance) -> WinResult<()> {
         let necessary:        WinResult<u32>              = filter.get_pin_factory_property(pin_id, KSPROPERTY_PIN_NECESSARYINSTANCES);
         let category:         WinResult<GUID>             = filter.get_pin_factory_property(pin_id, KSPROPERTY_PIN_CATEGORY          );
         let name                                  = filter.get_pin_name(pin_id).unwrap_or("Unknown".into());
+        let dataranges = filter.get_pin_data_ranges(pin_id);
+        let constrained_dataranges = filter.get_pin_constrained_data_ranges(pin_id);
 
         let category = match category {
             Ok(KSCATEGORY_RENDER)         => "RENDER",
@@ -58,6 +60,8 @@ fn query_pins(filter: &WaveFilterInstance) -> WinResult<()> {
         println!("      instances (current, possible): {:?}", counts(instances));
         println!("      global    (current, possible): {:?}", counts(global_instances));
         println!("      necessary instances: {necessary:?}");
+        println!("      data ranges: {dataranges:?}");
+        println!("      constrained data ranges: {constrained_dataranges:?}");
     }
     Ok(())
 }
